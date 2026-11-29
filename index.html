@@ -36,7 +36,7 @@ const app=initializeApp({apiKey:"AIzaSyBreTSe1m0-xlbF4aupnU5isRZCihR25IE",authDo
 const auth=getAuth(app),db=getDatabase(app),$=id=>document.getElementById(id),canvas=$('board'),ctx=canvas.getContext('2d');
 const BASE='whiteboardRooms', SAVED='fw-whiteboard-saved-v1';
 let savedBoards=[];try{savedBoards=JSON.parse(localStorage.getItem(SAVED)||'[]').filter(v=>typeof v==='string'&&/^[A-Z0-9]{1,8}$/.test(v)).slice(0,40)}catch(e){}
-function storeBoards(){localStorage.setItem(SAVED,JSON.stringify(savedBoards))}
+function storeBoards(){try{localStorage.setItem(SAVED,JSON.stringify(savedBoards))}catch{notify('이 기기에 보드 목록을 저장할 수 없습니다.')}}
 function rememberBoard(code){savedBoards=[code,...savedBoards.filter(x=>x!==code)].slice(0,40);storeBoards();renderRail()}
 function renderRail(){const rail=$('boardRailList');rail.replaceChildren();savedBoards.forEach(code=>{const wrap=document.createElement('div');wrap.style.position='relative';const btn=document.createElement('button');btn.className='railItem'+(room===code?' active':'');btn.textContent=code.slice(0,2);btn.title='보드 '+code+' (클릭: 전환, Shift+클릭: 새 탭)';btn.setAttribute('aria-label','보드 '+code+'로 전환');btn.onclick=e=>{if(e.shiftKey){window.open(location.pathname+'?room='+encodeURIComponent(code),'_blank','noopener');return}enter(code)};const removeBtn=document.createElement('button');removeBtn.className='railRemove';removeBtn.textContent='×';removeBtn.title='목록에서만 제거 (보드 데이터는 유지)';removeBtn.setAttribute('aria-label',code+' 목록에서 제거');removeBtn.onclick=()=>{savedBoards=savedBoards.filter(x=>x!==code);storeBoards();renderRail()};wrap.append(btn,removeBtn);rail.append(wrap)})}
 let uid=null,room=null,owner=null,tool='pen',drawing=false,points=[],start=null,active=[],actions=new Map(),unsubs=[],myKeys=[],preview=null;
@@ -65,7 +65,7 @@ function drawBrushStroke(p,kind,w,hex,seed){
   ctx.restore();
 }
 function paintAction(a){
- if(!a||!Array.isArray(a.points)||!a.points.length)return;
+ if(!a||!Array.isArray(a.points)||!a.points.length||a.points.length>1500||!a.points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)))return;
  const p=a.points,c=a.color||'#111111',w=Math.max(1,Math.min(50,Number(a.width)||5));
  const kind=brushKinds.has(a.brush)?a.brush:'round';
  ctx.save();ctx.lineWidth=w;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle=a.tool==='eraser'?'#ffffff':c;ctx.fillStyle=a.tool==='eraser'?'#ffffff':c;
@@ -93,16 +93,17 @@ function paintAction(a){
  }
  ctx.restore();
 }
+let repaintPending=false;function scheduleRepaint(){if(repaintPending)return;repaintPending=true;requestAnimationFrame(()=>{repaintPending=false;repaint()})}
 function repaint(){ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);for(const a of actions.values())paintAction(a);if(preview)paintAction(preview)}
 function at(e){const r=canvas.getBoundingClientRect();return [Math.round(Math.max(0,Math.min(canvas.width,(e.clientX-r.left)*canvas.width/r.width))),Math.round(Math.max(0,Math.min(canvas.height,(e.clientY-r.top)*canvas.height/r.height)))]}
 function action(p){return {uid,tool,brush:tool==='pen'?$('brush').value:'round',color:$('color').value,width:Number($('width').value),fill:$('fill').checked,points:p,createdAt:Date.now()}}
 function off(){unsubs.forEach(fn=>fn());unsubs=[]}
 async function leave(){const prev=room;drawing=false;points=[];off();room=null;owner=null;actions.clear();myKeys=[];preview=null;repaint();enabled(false);renderRail();$('roomDisplay').textContent='방에 참가하지 않았어요';$('participants').textContent='—';$('share').textContent='';if(prev&&uid)try{await remove(ref(db,BASE+'/'+prev+'/presence/'+uid))}catch(e){}}
 async function enter(code){code=code.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);if(!uid){notify('로그인을 확인해 주세요.');return}if(!code){notify('방 코드를 입력해 주세요.');return}if(room===code)return;await leave();const root=BASE+'/'+code;
-try{const snap=await get(ref(db,root+'/meta'));if(!snap.exists())throw Error('존재하지 않는 방입니다.');owner=snap.val().owner;room=code;rememberBoard(code);history.replaceState(null,'',location.pathname+'?room='+encodeURIComponent(code));let name=$('nickname').value.trim().slice(0,24)||'익명 화가';localStorage.setItem('fw-whiteboard-name',name);
+try{const snap=await get(ref(db,root+'/meta'));if(!snap.exists())throw Error('존재하지 않는 방입니다.');owner=snap.val().owner;room=code;rememberBoard(code);history.replaceState(null,'',location.pathname+'?room='+encodeURIComponent(code));let name=$('nickname').value.trim().slice(0,24)||'익명 화가';try{localStorage.setItem('fw-whiteboard-name',name)}catch{}
 const presence=ref(db,root+'/presence/'+uid);await onDisconnect(presence).remove();await set(presence,{name,joinedAt:serverTimestamp()});
-unsubs.push(onChildAdded(ref(db,root+'/actions'),s=>{if(s.val()){actions.set(s.key,s.val());if(s.val().uid===uid&&!myKeys.includes(s.key))myKeys.push(s.key);repaint()}}));
-unsubs.push(onChildRemoved(ref(db,root+'/actions'),s=>{actions.delete(s.key);myKeys=myKeys.filter(k=>k!==s.key);repaint()}));
+unsubs.push(onChildAdded(ref(db,root+'/actions'),s=>{if(s.val()){actions.set(s.key,s.val());if(s.val().uid===uid&&!myKeys.includes(s.key))myKeys.push(s.key);scheduleRepaint()}}));
+unsubs.push(onChildRemoved(ref(db,root+'/actions'),s=>{actions.delete(s.key);myKeys=myKeys.filter(k=>k!==s.key);scheduleRepaint()}));
 unsubs.push(onValue(ref(db,root+'/presence'),s=>{const users=Object.values(s.val()||{});$('participants').replaceChildren(...users.map(u=>{let el=document.createElement('span');el.textContent=u.name||'익명';return el}));if(!users.length)$('participants').textContent='—'}));
 unsubs.push(onValue(ref(db,root+'/meta/owner'),s=>{owner=s.val();enabled(!!room)}));
 $('roomDisplay').textContent='방 코드: '+code;$('roomCode').value=code;$('share').textContent=location.origin+location.pathname+'?room='+encodeURIComponent(code);enabled(true);$('status').textContent='🟢 '+code+' 방에 연결됨';notify('친구에게 초대 링크를 보내 보세요!');
@@ -119,7 +120,7 @@ $('tools').onclick=e=>{const b=e.target.closest('button[data-tool]');if(b)setToo
 $('brush').addEventListener('change',()=>{setTool('pen');refreshFavorite()});
 $('width').oninput=()=>{$('widthValue').textContent=$('width').value};
 let activePointer=null,strokeStyle=null;canvas.onpointerdown=e=>{if(e.button!==0||drawing)return;if(tool==='text'){e.preventDefault();if(!room||!uid){notify('글자를 넣으려면 먼저 방에 참가해 주세요.');return}const t=prompt('추가할 글자를 입력하세요 (최대 160자)');if(t===null||!t.trim())return;const a=action([at(e)]);a.text=t.trim().slice(0,160);push(ref(db,BASE+'/'+room+'/actions'),a).catch(err=>notify('⚠️ 글자 저장 실패: '+err.message+' — Firebase Whiteboard 규칙에 text 도구 허용이 필요합니다.'));return}if(tool==='pick'){e.preventDefault();const [x,y]=at(e);const px=ctx.getImageData(Math.min(canvas.width-1,x),Math.min(canvas.height-1,y),1,1).data;$('color').value='#'+Array.from(px.slice(0,3),v=>v.toString(16).padStart(2,'0')).join('');setTool('pen');notify('선택한 색상을 추출했어요.');refreshPalette();return}if(!room||!uid)return;e.preventDefault();drawing=true;activePointer=e.pointerId;points=[at(e)];strokeStyle=action(points);preview=strokeStyle;canvas.setPointerCapture(e.pointerId);repaint()};
-canvas.onpointermove=e=>{if(!drawing||e.pointerId!==activePointer)return;e.preventDefault();const p=at(e);if(strokeStyle.tool==='pen'||strokeStyle.tool==='eraser'){const q=points[points.length-1];if(Math.hypot(p[0]-q[0],p[1]-q[1])>=2&&points.length<1500)points.push(p)}else points=[points[0],p];preview={...strokeStyle,points};repaint()};
+canvas.onpointermove=e=>{if(!drawing||e.pointerId!==activePointer)return;e.preventDefault();const p=at(e);if(strokeStyle.tool==='pen'||strokeStyle.tool==='eraser'){const q=points[points.length-1];if(Math.hypot(p[0]-q[0],p[1]-q[1])>=2&&points.length<1500)points.push(p)}else points=[points[0],p];preview={...strokeStyle,points};scheduleRepaint()};
 async function finish(e){if(!drawing||e.pointerId!==activePointer)return;drawing=false;activePointer=null;if(e.type==='pointercancel'||e.type==='lostpointercapture'){preview=null;repaint();return}const p=at(e);if(strokeStyle.tool!=='pen'&&strokeStyle.tool!=='eraser')points=[points[0],p];else if(points.length<1500&&Math.hypot(p[0]-points.at(-1)[0],p[1]-points.at(-1)[1])>=2)points.push(p);const a={...strokeStyle,points};preview=a;repaint();if(!room){preview=null;repaint();return}const targetRoom=room;try{await push(ref(db,BASE+'/'+targetRoom+'/actions'),a);if(room===targetRoom&&preview===a){preview=null;repaint()}}catch(err){if(room===targetRoom&&preview===a){preview=null;repaint()}notify('⚠️ 그림 저장 실패: '+err.message+' — Firebase Whiteboard 규칙에 brush/새 도구 허용이 필요합니다. 저장되지 않은 그림은 공유되지 않아요.')}}
 canvas.onpointerup=finish;canvas.onpointercancel=finish;canvas.onlostpointercapture=finish;
 $('undo').onclick=async()=>{if(!room||!myKeys.length)return;const last=myKeys[myKeys.length-1];try{await remove(ref(db,BASE+'/'+room+'/actions/'+last))}catch(e){notify('되돌리기 실패: '+e.message)}};
@@ -155,7 +156,7 @@ $('fwJpeg').onclick=()=>{const a=document.createElement('a');a.href=canvas.toDat
 $('fwCopyImage').onclick=async()=>{try{if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('이 브라우저에서 이미지 복사를 지원하지 않아요.');const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw Error('이미지를 생성할 수 없습니다.');await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);notify('그림 이미지를 클립보드에 복사했어요.')}catch(e){notify('그림 복사 실패: '+e.message+' PNG 저장을 이용해 주세요.')}};
 $('fwFullScreen').onclick=async()=>{try{const target=$('fwBoardWrap');if(document.fullscreenElement)await document.exitFullscreen();else if(target.requestFullscreen)await target.requestFullscreen();else notify('전체화면을 지원하지 않는 브라우저입니다.')}catch(e){notify('전체화면 전환 실패: '+e.message)}};
 refreshPalette();refreshFavorite();setGrid(readPreference('fw-whiteboard-grid-v2',false)===true);setZoom(Number(readPreference('fw-whiteboard-zoom-v2',100))||100);
-$('nickname').value=localStorage.getItem('fw-whiteboard-name')||'';
+try{$('nickname').value=localStorage.getItem('fw-whiteboard-name')||''}catch{}
 onAuthStateChanged(auth,u=>{uid=u?.uid||null;if(uid){$('status').textContent='🟢 연결 준비 완료';const code=new URLSearchParams(location.search).get('room');if(!room&&(code||savedBoards[0]))enter(code||savedBoards[0])}else{$('status').textContent='로그인 필요'}});
 renderRail();
 signInAnonymously(auth).catch(e=>{notify('Firebase 익명 로그인 실패: '+e.message+' (Firebase Authentication에서 익명 로그인을 활성화해야 합니다.)');$('status').textContent='🔴 Firebase 인증 실패'});
