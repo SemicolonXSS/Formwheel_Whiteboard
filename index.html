@@ -129,8 +129,9 @@ $('download').onclick=()=>{const a=document.createElement('a');a.href=canvas.toD
 const readPreference=(key,fallback)=>{try{const v=JSON.parse(localStorage.getItem(key));return v??fallback}catch{return fallback}};
 const setPreference=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value))}catch{}};
 const defaultColors=['#111111','#ffffff','#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#6554df','#8e24aa','#ec407a','#795548'];
-let savedColors=readPreference('fw-whiteboard-colors-v2',[]).filter(v=>/^#[0-9a-f]{6}$/i.test(v)).slice(0,12);
-let favoriteBrushes=readPreference('fw-whiteboard-favorite-brushes-v2',[]).filter(v=>brushKinds.has(v)).slice(0,16);
+function readArrayPreference(key){const value=readPreference(key,[]);return Array.isArray(value)?value:[];}
+let savedColors=readArrayPreference('fw-whiteboard-colors-v2').filter(v=>/^#[0-9a-f]{6}$/i.test(v)).slice(0,12);
+let favoriteBrushes=readArrayPreference('fw-whiteboard-favorite-brushes-v2').filter(v=>brushKinds.has(v)).slice(0,16);
 function refreshPalette(){const root=$('fwPalette');root.replaceChildren();[...new Set([...defaultColors,...savedColors])].forEach(hex=>{const b=document.createElement('button');b.type='button';b.style.backgroundColor=hex;b.title='색상 '+hex;b.setAttribute('aria-label','색상 '+hex);b.setAttribute('aria-pressed',String($('color').value.toLowerCase()===hex.toLowerCase()));b.onclick=()=>{$('color').value=hex;refreshPalette()};root.append(b)})}
 $('color').addEventListener('input',refreshPalette);
 $('fwSaveColor').onclick=()=>{const hex=$('color').value;if(!defaultColors.includes(hex)&&!savedColors.includes(hex)){savedColors=[...savedColors,hex].slice(-12);setPreference('fw-whiteboard-colors-v2',savedColors)}refreshPalette();notify('색상을 내 팔레트에 저장했어요.')};
